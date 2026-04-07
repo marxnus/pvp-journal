@@ -6,7 +6,7 @@ A World of Warcraft addon that tracks every PvP engagement you have — open wor
 ![Version](https://img.shields.io/badge/version-1.0.0-blue)
 ![License](https://img.shields.io/badge/license-GPL--3.0-green)
 
-**Author:** Marxnus (Brennivín)
+**Author:** Magnus 
 
 ---
 
