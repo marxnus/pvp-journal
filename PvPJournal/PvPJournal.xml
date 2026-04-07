@@ -1,0 +1,50 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.blizzard.com/wow/ui/ ..\FrameXML\UI.xsd">
+
+    <!--
+        Secure button template for radar list rows.
+
+        WHY XML: PreClick handlers defined in XML run in a trusted/secure context.
+        This means self:SetAttribute() works here even during combat lockdown,
+        as long as we don't call back into tainted addon Lua code.
+
+        HOW IT WORKS:
+          1. Out of combat, RadarApplyAttributes sets row:SetAttribute("target-name", name)
+          2. User clicks row
+          3. PreClick fires (secure XML context) — reads target-name, writes macrotext
+          4. SecureActionButtonTemplate executes the macro: /targetexact Name
+
+        In combat: target-name cannot be updated from Lua (InCombatLockdown).
+        But if it was set before combat started, PreClick can still read + apply it.
+        Enemies detected only mid-combat via CLEU will not be targetable until
+        combat ends and RadarApplyAttributes fires on PLAYER_REGEN_ENABLED.
+    -->
+    <Button name="PvPJournalRadarRowTemplate" virtual="true"
+            inherits="SecureActionButtonTemplate" enableMouse="true">
+        <Scripts>
+            <OnLoad>
+                self:RegisterForClicks("AnyDown", "AnyUp");
+                self:SetAttribute("type1", "macro");
+                self:SetAttribute("macrotext", "/targetexact nil");
+            </OnLoad>
+            <PreClick>
+                local name = self:GetAttribute("target-name");
+                if name and name ~= "" then
+                    self:SetAttribute("macrotext", "/targetexact " .. name);
+                end
+            </PreClick>
+            <PostClick>
+                -- Right-click: signal to non-secure Lua via an attribute counter.
+                -- PostClick fires AFTER the secure action — targeting is already done,
+                -- so incrementing here cannot interfere with left-click targeting.
+                -- The radarBar OnUpdate detects the change and opens the context menu.
+                if button == "RightButton" then
+                    local cur = self:GetAttribute("rightclick") or 0;
+                    self:SetAttribute("rightclick", cur + 1);
+                end
+            </PostClick>
+        </Scripts>
+    </Button>
+
+</Ui>

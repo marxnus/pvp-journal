@@ -1,0 +1,17 @@
+## Interface: 20505
+## Title: |cffFFD700PvP|r Journal
+## Notes: Tracks open world PvP encounters, arena sessions, and battleground sessions.
+## Version: 1.0.0
+## Author: Marxnus
+## IconTexture: Interface\Icons\Inv_misc_book_01
+## SavedVariables: PvPJournalDB
+
+Core.lua
+Settings.lua
+PvPJournal.xml
+Radar.lua
+Tracker.lua
+Minimap.lua
+UI_Main.lua
+UI_Detail.lua
+UI_Banner.lua
