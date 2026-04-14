@@ -175,9 +175,62 @@ local function TryGetClassFromUnits(name, guid)
     return nil
 end
 
+-- Infer minimum level from a spell ID observed in combat log.
+-- Updates the entry's level if the spell's requirement is higher than current known level.
+-- Returns true if level was updated.
+local function InferLevelFromSpell(entry, spellId)
+    if not spellId then return false end
+    -- Flying mount aura = guaranteed level 70
+    if PJ.FlyingMountSpells and PJ.FlyingMountSpells[spellId] then
+        entry.level = MAX_LEVEL
+        entry.levelExact = true
+        return true
+    end
+    -- Already have an exact level — no inference needed
+    if entry.levelExact then return false end
+    local minLevel = PJ.SpellLevelData and PJ.SpellLevelData[spellId]
+    if not minLevel then return false end
+    if minLevel == MAX_LEVEL then
+        entry.level = MAX_LEVEL
+        entry.levelExact = true
+        return true
+    end
+    if not entry.level or minLevel > entry.level then
+        entry.level = minLevel
+        return true
+    end
+    return false
+end
+
+local CONFIRM_GRACE = 4  -- seconds to keep confirmed after nameplate disappears
+
+-- Check if a player is confirmed nearby (has a visible unit token — nameplate, target, etc.)
+local function IsConfirmedNearby(name, guid)
+    -- Check nameplates
+    for i = 1, 40 do
+        local unit = "nameplate" .. i
+        if UnitExists(unit) and UnitIsPlayer(unit) and UnitIsEnemy("player", unit) then
+            local uName = UnitName(unit)
+            if uName and ((uName:match("^([^%-]+)")) or uName) == name then
+                return true
+            end
+        end
+    end
+    -- Check target/mouseover/focus/party targets
+    for _, unit in ipairs(SCAN_UNITS) do
+        if UnitExists(unit) then
+            local uName = UnitName(unit)
+            if uName == name then return true end
+        end
+    end
+    return false
+end
+
 -- Scan all known nearby enemies and try to fill missing class/level data
 local function TryFillMissingData()
     local updated = false
+    local now = PJ:Now()
+
     for name, entry in pairs(nearbyEnemies) do
         if not entry.class then
             local c
@@ -207,6 +260,18 @@ local function TryFillMissingData()
                 updated = true
             end
         end
+        -- Update proximity confirmation: nameplate visible OR on target/mouseover/focus
+        if IsConfirmedNearby(name, entry.guid) then
+            if not entry.confirmed then updated = true end
+            entry.confirmed = true
+            entry.confirmedUntil = nil
+        end
+        -- Grace period expiry
+        if entry.confirmed and entry.confirmedUntil and now > entry.confirmedUntil then
+            entry.confirmed = false
+            entry.confirmedUntil = nil
+            updated = true
+        end
     end
     if updated then PJ:RadarRefreshBar() end
 end
@@ -222,6 +287,9 @@ local function TryRadarMouseover()
     if not name or not guid then return end
     local clean = (name:match("^([^%-]+)")) or name
     PJ:RadarSeen(clean, guid)
+    if nearbyEnemies[clean] then
+        nearbyEnemies[clean].confirmed = true
+    end
 end
 
 ------------------------------------------------------------------------
@@ -235,7 +303,8 @@ radarEventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 radarEventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
 radarEventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 radarEventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-radarEventFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")  -- fires when an enemy nameplate appears
+radarEventFrame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+radarEventFrame:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 
 local timeSinceExpiry = 0
 radarEventFrame:SetScript("OnUpdate", function(self, elapsed)
@@ -262,7 +331,10 @@ radarEventFrame:SetScript("OnEvent", function(self, event, ...)
         PJ:RadarRefreshBar()
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         local unit = ...
-        if unit then PJ:RadarScanNameplate(unit) end
+        if unit then PJ:RadarScanNameplate(unit, true) end
+    elseif event == "NAME_PLATE_UNIT_REMOVED" then
+        local unit = ...
+        if unit then PJ:RadarScanNameplate(unit, false) end
     end
 end)
 
@@ -283,24 +355,30 @@ function PJ:RadarOnCombatLog()
 
     -- Unpack directly — no table creation (hot path)
     local _, subevent, _, sourceGUID, sourceName, sourceFlags, _,
-          destGUID, destName, destFlags, _, _, spellName = CombatLogGetCurrentEventInfo()
+          destGUID, destName, destFlags, _, spellId, spellName = CombatLogGetCurrentEventInfo()
 
     local playerGUID = PJ.cachedPlayerGUID or UnitGUID("player")
 
     -- Stealth detection: SPELL_AURA_APPLIED with a stealth-type spell on a hostile player
-    if subevent == "SPELL_AURA_APPLIED" and spellName and STEALTH_SPELLS[spellName]
-    and destGUID ~= playerGUID
+    if subevent == "SPELL_AURA_APPLIED" and destGUID ~= playerGUID
     and self:IsPlayerType(destFlags) and self:IsHostile(destFlags) then
-        local clean = (destName and destName:match("^([^%-]+)")) or destName
+        local clean = destName and (destName:match("^([^%-]+)")) or destName
         if clean then
-            self:OnStealthDetected(clean, destGUID, spellName)
+            if spellName and STEALTH_SPELLS[spellName] then
+                self:OnStealthDetected(clean, destGUID, spellName)
+            end
+            -- Flying mount aura = level 70 guaranteed
+            if spellId and PJ.FlyingMountSpells and PJ.FlyingMountSpells[spellId] then
+                self:RadarSeen(clean, destGUID, spellId)
+            end
         end
     end
 
+    -- Source is a hostile player — pass spellId for level inference
     if self:IsPlayerType(sourceFlags) and self:IsHostile(sourceFlags)
     and sourceName and sourceGUID ~= playerGUID then
         local clean = (sourceName:match("^([^%-]+)")) or sourceName
-        self:RadarSeen(clean, sourceGUID)
+        self:RadarSeen(clean, sourceGUID, spellId)
     end
 
     if self:IsPlayerType(destFlags) and self:IsHostile(destFlags)
@@ -310,7 +388,7 @@ function PJ:RadarOnCombatLog()
     end
 end
 
-function PJ:RadarSeen(name, guid)
+function PJ:RadarSeen(name, guid, spellId)
     if not self:IsRadarEnabled() then return end
     local now = self:Now()
 
@@ -342,6 +420,10 @@ function PJ:RadarSeen(name, guid)
                 refreshNeeded = true
             end
         end
+        -- Spell-based level inference (only if not already exact)
+        if spellId and InferLevelFromSpell(nearbyEnemies[name], spellId) then
+            refreshNeeded = true
+        end
         if refreshNeeded then self:RadarRefreshBar() end
         return
     end
@@ -371,8 +453,20 @@ function PJ:RadarSeen(name, guid)
     end
     class = class or TryGetClassFromUnits(name, guid)
 
-    -- Level detection: live unit scan → historical data → zone estimate
+    -- Level detection: live unit scan → spell inference → historical data → zone estimate
     local level, levelExact = TryGetLevelFromUnits(name, guid)
+    if not level and spellId then
+        local minLevel = PJ.SpellLevelData and PJ.SpellLevelData[spellId]
+        if minLevel then
+            level = minLevel
+            levelExact = (minLevel == MAX_LEVEL)
+        end
+        -- Flying mount = guaranteed 70
+        if PJ.FlyingMountSpells and PJ.FlyingMountSpells[spellId] then
+            level = MAX_LEVEL
+            levelExact = true
+        end
+    end
     if not level and self.db then
         -- Check most recent encounter for historical level
         for _, enc in ipairs(self.db.worldPvP) do
@@ -404,6 +498,7 @@ function PJ:RadarSeen(name, guid)
         levelExact = levelExact,
         wins       = wins,
         losses     = losses,
+        confirmed  = IsConfirmedNearby(name, guid),
     }
 
     -- KOS alert: banner + chat when a KOS enemy is first detected
@@ -853,7 +948,8 @@ end
 
 -- Called when a nameplate appears (NAME_PLATE_UNIT_ADDED).
 -- Adds hostile players to radar so macrotext can be set before combat starts.
-function PJ:RadarScanNameplate(unit)
+function PJ:RadarScanNameplate(unit, appeared)
+    -- NAME_PLATE_UNIT_REMOVED fires while the unit token is still valid
     if not UnitExists(unit) then return end
     if not UnitIsPlayer(unit) then return end
     if not UnitIsEnemy("player", unit) then return end
@@ -861,8 +957,19 @@ function PJ:RadarScanNameplate(unit)
     if not name then return end
     local guid = UnitGUID(unit)
     local clean = (name:match("^([^%-]+)")) or name
-    -- RadarSeen handles both new detections and updating existing entries
-    self:RadarSeen(clean, guid)
+    if appeared then
+        self:RadarSeen(clean, guid)
+        if nearbyEnemies[clean] then
+            nearbyEnemies[clean].confirmed = true
+            nearbyEnemies[clean].confirmedUntil = nil
+        end
+    else
+        -- Grace period: keep confirmed for a few seconds after nameplate disappears
+        if nearbyEnemies[clean] and nearbyEnemies[clean].confirmed then
+            nearbyEnemies[clean].confirmedUntil = self:Now() + CONFIRM_GRACE
+        end
+    end
+    self:RadarRefreshBar()
 end
 
 -- Returns nearby enemy count and a list of name(class) strings for debug output
@@ -923,7 +1030,9 @@ function PJ:RadarRefreshBar()
         local e = enemies[i]
         if e and enabled then
             row.enemyName = e.name
-            row:SetAlpha(GetRowAlpha(e.age or 0))
+            local alpha = GetRowAlpha(e.age or 0)
+            if not e.confirmed then alpha = alpha * 0.8 end
+            row:SetAlpha(alpha)
 
             local coords = CLASS_TCOORDS[e.class]
             if coords then

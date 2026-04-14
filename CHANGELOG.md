@@ -4,6 +4,19 @@ All notable changes to PvP Journal are documented here.
 
 ---
 
+## [1.1.0] — 2026-04-14
+
+### Added
+- **Spell-based level detection** — when an enemy casts a spell, the radar infers a minimum level from a lookup table of ~3,500 spell → required-level entries. Shows as `58+` (minimum floor) until a better source is found.
+- **Flying mount detection** — spotting an enemy on a flying mount instantly marks them as exact level 70.
+- **Proximity confidence** — radar entries seen only via combat log (outside nameplate/render range, ~50yd) display at 50% alpha. Entries confirmed by nameplate, target, or mouseover show at full opacity. Makes it clear which enemies are actually on your screen vs. just nearby in CLEU range.
+
+### Changed
+- **Level detection hierarchy** — now uses a five-tier system: live unit data → flying mount aura → spell-to-level inference → historical encounter data → zone estimate. Exact levels display as `70`, inferred as `58+`.
+- Both the radar bar and the tracker share the same inference logic.
+
+---
+
 ## [1.0.0] — 2026-04-07
 
 ### Added

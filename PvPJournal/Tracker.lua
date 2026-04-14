@@ -134,7 +134,7 @@ function PJ:OnCombatLog()
     --   SPELL_MISSED/RANGE_MISSED: spellId(12), spellName(13), spellSchool(14), missType(15)
     --   SPELL_CAST_SUCCESS:    spellId(12), spellName(13), spellSchool(14)
     --   SPELL_AURA_APPLIED:    spellId(12), spellName(13), spellSchool(14), auraType(15)
-    local spellName, overkill
+    local spellId, spellName, overkill
 
     if subevent == "SWING_DAMAGE" then
         overkill = p13  -- arg 13
@@ -142,6 +142,7 @@ function PJ:OnCombatLog()
     elseif subevent == "SPELL_DAMAGE"
         or subevent == "RANGE_DAMAGE"
         or subevent == "SPELL_PERIODIC_DAMAGE" then
+        spellId   = p12  -- arg 12
         spellName = p13  -- arg 13
         overkill  = p16  -- arg 16
 
@@ -149,10 +150,11 @@ function PJ:OnCombatLog()
         or subevent == "SPELL_MISSED"
         or subevent == "RANGE_MISSED"
         or subevent == "SPELL_AURA_APPLIED" then
+        spellId   = p12  -- arg 12
         spellName = p13  -- arg 13
 
     elseif subevent == "SWING_MISSED" then
-        -- no spellName, no overkill — just detect the interaction
+        -- no spellId, no spellName, no overkill — just detect the interaction
 
     else
         return
@@ -221,7 +223,7 @@ function PJ:OnCombatLog()
 
     -- Route ongoing combat to instance-specific handlers (respect enabled settings)
     if iType == "none" and self:GetSetting("worldPvP", "enabled") then
-        self:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enemyGUID)
+        self:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enemyGUID, spellId)
     elseif iType == "arena" and self:GetSetting("arenas", "enabled") then
         self:HandleArenaEvent(enemyName, timestamp)
     elseif iType == "pvp" and self:GetSetting("battlegrounds", "enabled") then
@@ -283,7 +285,7 @@ end
 -- Open World PvP
 ------------------------------------------------------------------------
 
-function PJ:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enemyGUID)
+function PJ:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enemyGUID, spellId)
     enemyName = Clean(enemyName)
     if not enemyName then return end
     if not activeEncounters[enemyName] then
@@ -300,6 +302,7 @@ function PJ:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enem
             class        = class,
             race         = race,
             level        = nil,
+            levelExact   = false,
             guild        = nil,
             zone         = zoneText,
             subzone      = subzoneText,
@@ -321,9 +324,28 @@ function PJ:HandleWorldPvP(enemyName, playerIsSource, spellName, timestamp, enem
         activeEncounters[enemyName].lastActivity = self:Now()
     end
 
+    -- Infer level from spell if we don't have an exact level yet
+    local enc = activeEncounters[enemyName]
+    if spellId and not enc.levelExact then
+        -- Flying mount = guaranteed max level
+        if PJ.FlyingMountSpells and PJ.FlyingMountSpells[spellId] then
+            enc.level = 70
+            enc.levelExact = true
+        else
+            local minLevel = PJ.SpellLevelData and PJ.SpellLevelData[spellId]
+            if minLevel then
+                if minLevel == 70 then
+                    enc.level = 70
+                    enc.levelExact = true
+                elseif not enc.level or minLevel > enc.level then
+                    enc.level = minLevel
+                end
+            end
+        end
+    end
+
     -- Track spells used by the enemy against us
     if not playerIsSource and spellName then
-        local enc = activeEncounters[enemyName]
         local found = false
         for _, ab in ipairs(enc.abilities) do
             if ab == spellName then found = true; break end
@@ -343,7 +365,11 @@ function PJ:TryGetTargetInfo(name)
             local _, classEN = UnitClass("target")
             enc.class = classEN or enc.class
             enc.race  = UnitRace("target") or enc.race
-            enc.level = UnitLevel("target") or enc.level
+            local targetLevel = UnitLevel("target")
+            if targetLevel and targetLevel > 0 then
+                enc.level = targetLevel
+                enc.levelExact = true
+            end
             enc.guild = GetGuildInfo("target") or enc.guild
         end
     end

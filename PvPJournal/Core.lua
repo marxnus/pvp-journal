@@ -4,7 +4,7 @@
 PvPJournal = {}
 local PJ = PvPJournal
 
-PJ.VERSION    = "1.0.0"
+PJ.VERSION    = "1.1.0"
 PJ.ADDON_NAME = "PvPJournal"
 
 -- Combat log object flags (with safe fallback values)
